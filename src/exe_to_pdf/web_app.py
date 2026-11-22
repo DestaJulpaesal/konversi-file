@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from io import BytesIO
+from html import escape as escape_html
+
 import streamlit as st
 
-from exe_to_pdf.converters import ConversionError, convert, edit_image, output_name
+from exe_to_pdf.converters import ConversionError, conversion_info, convert, edit_image, output_name
 
 
 CONVERSIONS = {
@@ -19,6 +22,8 @@ CONVERSIONS = {
     "PDF_TO_PNG": "PDF → PNG",
     "PDF_TO_DOCX": "PDF → DOCX",
     "PDF_TO_XLSX": "PDF → Excel",
+    "DOCX_TO_PDF": "DOCX → PDF",
+    "XLSX_TO_PDF": "Excel → PDF",
     "TXT_TO_PDF": "TXT → PDF",
     "CSV_TO_PDF": "CSV → PDF",
     "EXE_TO_PDF": "EXE Vaysoft → PDF",
@@ -27,10 +32,84 @@ CONVERSIONS = {
     "REPLACE_BG_IMAGE": "Ganti background foto",
 }
 
+CONVERSION_DETAILS = {
+    "JPG_TO_PNG": ("Ubah JPG menjadi PNG", "Cocok untuk gambar yang ingin disimpan dengan format PNG."),
+    "JPG_TO_WEBP": ("Ubah JPG menjadi WEBP", "Format WEBP dapat membantu mengecilkan ukuran gambar."),
+    "JPG_TO_PDF": ("Jadikan JPG sebagai PDF", "Setiap gambar menghasilkan satu file PDF."),
+    "PNG_TO_JPG": ("Ubah PNG menjadi JPG", "Hasil JPG tidak memiliki latar transparan."),
+    "PNG_TO_WEBP": ("Ubah PNG menjadi WEBP", "Konversi gambar PNG ke format WEBP."),
+    "PNG_TO_PDF": ("Jadikan PNG sebagai PDF", "Setiap gambar menghasilkan satu file PDF."),
+    "WEBP_TO_JPG": ("Ubah WEBP menjadi JPG", "Simpan gambar WEBP dalam format JPG."),
+    "WEBP_TO_PNG": ("Ubah WEBP menjadi PNG", "Simpan gambar WEBP dalam format PNG."),
+    "WEBP_TO_PDF": ("Jadikan WEBP sebagai PDF", "Setiap gambar menghasilkan satu file PDF."),
+    "PDF_TO_JPG": ("Ubah PDF menjadi JPG", "PDF banyak halaman diunduh sebagai ZIP."),
+    "PDF_TO_PNG": ("Ubah PDF menjadi PNG", "PDF banyak halaman diunduh sebagai ZIP."),
+    "PDF_TO_DOCX": ("Ambil teks PDF ke DOCX", "Mengekstrak teks; tata letak dan gambar PDF tidak disalin."),
+    "PDF_TO_XLSX": ("Ambil teks PDF ke Excel", "Menyimpan baris teks PDF ke lembar Excel."),
+    "DOCX_TO_PDF": ("Jadikan DOCX sebagai PDF", "Teks dan tabel disalin; gambar dan tata letak Word tidak dipertahankan."),
+    "XLSX_TO_PDF": ("Jadikan Excel sebagai PDF", "Menyertakan data dari setiap lembar kerja."),
+    "TXT_TO_PDF": ("Jadikan TXT sebagai PDF", "Mengubah teks biasa menjadi dokumen PDF."),
+    "CSV_TO_PDF": ("Jadikan CSV sebagai PDF", "Mengubah isi CSV menjadi dokumen PDF."),
+    "EXE_TO_PDF": ("Pulihkan PDF dari EXE Vaysoft", "Hanya mendukung EXE buatan Vaysoft PDF to EXE; file tidak dijalankan."),
+    "REMOVE_BG": ("Hapus background foto", "Membuat bagian background menjadi transparan."),
+    "REPLACE_BG_COLOR": ("Ganti dengan warna", "Ganti background foto dengan warna pilihan."),
+    "REPLACE_BG_IMAGE": ("Ganti dengan foto lain", "Pilih foto utama lebih dulu, lalu foto background."),
+}
+
+CONVERSION_CATEGORIES = {
+    "Gambar": {"JPG_TO_PNG", "JPG_TO_WEBP", "JPG_TO_PDF", "PNG_TO_JPG", "PNG_TO_WEBP", "PNG_TO_PDF",
+               "WEBP_TO_JPG", "WEBP_TO_PNG", "WEBP_TO_PDF", "REMOVE_BG", "REPLACE_BG_COLOR", "REPLACE_BG_IMAGE"},
+    "PDF & dokumen": {"PDF_TO_JPG", "PDF_TO_PNG", "PDF_TO_DOCX", "PDF_TO_XLSX", "DOCX_TO_PDF"},
+    "Spreadsheet & teks": {"XLSX_TO_PDF", "TXT_TO_PDF", "CSV_TO_PDF"},
+    "Lainnya": {"EXE_TO_PDF"},
+}
+
+SOURCE_FORMATS = {
+    "JPG_TO_PNG": ["jpg", "jpeg"], "JPG_TO_WEBP": ["jpg", "jpeg"], "JPG_TO_PDF": ["jpg", "jpeg"],
+    "PNG_TO_JPG": ["png"], "PNG_TO_WEBP": ["png"], "PNG_TO_PDF": ["png"],
+    "WEBP_TO_JPG": ["webp"], "WEBP_TO_PNG": ["webp"], "WEBP_TO_PDF": ["webp"],
+    "PDF_TO_JPG": ["pdf"], "PDF_TO_PNG": ["pdf"], "PDF_TO_DOCX": ["pdf"], "PDF_TO_XLSX": ["pdf"],
+    "DOCX_TO_PDF": ["docx"], "XLSX_TO_PDF": ["xlsx"], "TXT_TO_PDF": ["txt"], "CSV_TO_PDF": ["csv"],
+    "EXE_TO_PDF": ["exe"],
+    "REMOVE_BG": ["png", "jpg", "jpeg", "webp"],
+    "REPLACE_BG_COLOR": ["png", "jpg", "jpeg", "webp"],
+    "REPLACE_BG_IMAGE": ["png", "jpg", "jpeg", "webp"],
+}
+
+FORMAT_COLORS = {
+    "JPG": "#FFD4A8", "JPEG": "#FFD4A8", "PNG": "#C8D5F6", "WEBP": "#B9EDDD",
+    "PDF": "#FFD4E4", "DOCX": "#C8D5F6", "XLSX": "#B9EDDD", "TXT": "#FFF0A8",
+    "CSV": "#B9EDDD", "EXE": "#D9C8FF", "FOTO": "#FFD4A8",
+}
+
 
 def _icon(name: str, label: str = "", class_name: str = "icon") -> str:
     aria = f' aria-label="{label}"' if label else ' aria-hidden="true"'
     return f'<svg class="{class_name}" viewBox="0 0 48 48" role="img"{aria}><use href="#i-{name}"></use></svg>'
+
+
+def _conversion_icon(target: str) -> str:
+    if target in {"REMOVE_BG", "REPLACE_BG_COLOR", "REPLACE_BG_IMAGE"}:
+        source, destination = "FOTO", "PNG" if target == "REMOVE_BG" else "FOTO"
+    else:
+        source, destination = target.split("_TO_", 1)
+        destination = "XLSX" if destination == "XLSX" else destination
+    source_color = FORMAT_COLORS.get(source, "#C8D5F6")
+    destination_color = FORMAT_COLORS.get(destination, "#C8D5F6")
+    source_label = escape_html(source[:5])
+    destination_label = escape_html(destination[:5])
+    return (
+        '<svg class="conversion-icon" viewBox="0 0 108 48" role="img" '
+        f'aria-label="{escape_html(source)} ke {escape_html(destination)}">'
+        f'<g transform="translate(0 1) scale(.86)" style="color:{source_color}">'
+        '<use href="#i-file" width="48" height="48"></use>'
+        f'<text class="format-label" x="24" y="46">{source_label}</text></g>'
+        '<path d="M43 24h19m-6-6 6 6-6 6" fill="none" stroke="#1B1B1F" '
+        'stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>'
+        f'<g transform="translate(67 1) scale(.86)" style="color:{destination_color}">'
+        '<use href="#i-file" width="48" height="48"></use>'
+        f'<text class="format-label" x="24" y="46">{destination_label}</text></g></svg>'
+    )
 
 
 def _icon_sprite() -> str:
@@ -110,6 +189,8 @@ def _style() -> None:
         :root { --ink: #14213d; --muted: #52627d; --line: #cbd6e6; --blue: #1f63d1; }
         .icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
         .icon { width: 1.5rem; height: 1.5rem; display: inline-block; vertical-align: middle; flex: 0 0 auto; }
+        .conversion-icon { display: block; width: 6rem; height: 3rem; margin-bottom: .45rem; }
+        .format-label { fill: #1B1B1F; stroke: none; font: 700 8px 'DM Sans', sans-serif; text-anchor: middle; }
         .icon-button .icon, .brand-mark .icon { width: 1.35rem; height: 1.35rem; }
         .icon:hover { animation: icon-wiggle .3s ease-in-out; }
         .icon-button { display: inline-grid; place-items: center; border: 0; background: transparent; padding: .2rem; }
@@ -230,6 +311,24 @@ def _style() -> None:
         .recommend { background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: .75rem; }
         .recommend strong { font-size: .8rem; }
         .recommend p { color: var(--muted) !important; font-size: .68rem; margin: .25rem 0 0; }
+        .catalog-heading { display: flex; justify-content: space-between; align-items: end; gap: 1rem; margin: 1.4rem 0 .7rem; }
+        .catalog-heading h2 { margin: 0; font-size: 1.12rem; }
+        .catalog-heading p { margin: .2rem 0 0; color: var(--muted) !important; font-size: .78rem; }
+        .tool-card { min-height: 7.6rem; }
+        .tool-card h3 { margin: 0 0 .25rem; font-size: .93rem; }
+        .tool-card p { color: var(--muted) !important; min-height: 2.2rem; margin: 0; font-size: .72rem; line-height: 1.45; }
+        .selected-tool { margin: 1.2rem 0 .7rem; padding: 1rem 1.15rem; background: #edf4ff;
+                         border: 1px solid #c4d9f7; border-radius: 4px; }
+        .selected-tool h2 { margin: 0 0 .3rem; font-size: 1.08rem; }
+        .selected-tool p { margin: 0; color: #52627d !important; font-size: .8rem; }
+        .selected-tool .conversion-icon { width: 7rem; height: 3.2rem; margin: 0 auto; }
+        .selection-caption { color: #52627d !important; font-size: .75rem; }
+        .catalog-card-button button { width: 100%; margin-top: .45rem; }
+        .catalog-empty { padding: 1.4rem; border: 1px dashed var(--line); border-radius: 4px; color: var(--muted); text-align: center; }
+        .result-card { margin: .4rem 0; padding: .8rem 1rem; background: white; border: 1px solid var(--line); border-radius: 4px; }
+        .result-card strong { display: block; font-size: .85rem; }
+        .result-card p { color: var(--muted) !important; margin: .2rem 0 .55rem; font-size: .75rem; }
+        .stButton > button { border-radius: 4px; }
         .return-card { display: grid; grid-template-columns: auto 1fr; gap: .7rem; align-items: center;
                        margin: 1rem 0 0; padding: .85rem 1rem; background: #fff7df; border: 1px solid #eed487;
                        border-radius: 4px; }
@@ -272,10 +371,98 @@ def _style() -> None:
     )
 
 
+def _render_conversion_form(target: str) -> None:
+    title, description = CONVERSION_DETAILS[target]
+    st.markdown(
+        '<div class="selected-tool"><h2>Konversi terpilih</h2>'
+        f'<p>{escape_html(title)} · {escape_html(description)}</p></div>',
+        unsafe_allow_html=True,
+    )
+    selected_icon_col, selected_form_col = st.columns([.38, 1.62], gap="medium")
+    with selected_icon_col:
+        st.markdown(_conversion_icon(target), unsafe_allow_html=True)
+        st.markdown(f'<p class="selection-caption">{escape_html(CONVERSIONS[target])}</p>', unsafe_allow_html=True)
+    with selected_form_col:
+        if target == "REPLACE_BG_COLOR":
+            background_color = st.color_picker("Warna background baru", "#E8F1FF")
+        else:
+            background_color = None
+        if target == "REPLACE_BG_IMAGE":
+            st.caption("Pilih tepat dua gambar: foto utama terlebih dahulu, lalu foto background.")
+        if target == "EXE_TO_PDF":
+            st.info("Hanya EXE buatan Vaysoft PDF to EXE yang didukung. File EXE tidak akan dijalankan.")
+        uploaded = st.file_uploader(
+            "Pilih file untuk dikonversi",
+            accept_multiple_files=True,
+            type=SOURCE_FORMATS[target],
+            key=f"upload-{target}",
+        )
+        st.markdown(
+            f'<div class="upload-hint"><span class="upload-icon">{_icon("upload")}</span>'
+            '<span>Pemrosesan berlangsung lokal di perangkatmu.</span></div>',
+            unsafe_allow_html=True,
+        )
+        if target == "REPLACE_BG_IMAGE" and uploaded and len(uploaded) != 2:
+            st.warning("Pilih tepat dua gambar: foto utama dan background baru.")
+        if uploaded:
+            st.markdown(
+                '<div class="history-title"><h3>Hasil konversi</h3><span>File siap diunduh</span></div>',
+                unsafe_allow_html=True,
+            )
+            for item_index, item in enumerate(uploaded):
+                try:
+                    if target in {"REMOVE_BG", "REPLACE_BG_COLOR", "REPLACE_BG_IMAGE"}:
+                        if target == "REPLACE_BG_IMAGE":
+                            if len(uploaded) != 2:
+                                continue
+                            if item_index:
+                                continue
+                            result, extension, mime = edit_image(
+                                uploaded[0].getvalue(), target, uploaded[1].getvalue()
+                            )
+                        else:
+                            result, extension, mime = edit_image(
+                                item.getvalue(), target, background_color=background_color or "#E8F1FF"
+                            )
+                    else:
+                        result, extension, mime = convert(item.getvalue(), item.name, target)
+                except ConversionError as error:
+                    st.error(f"{item.name}: {error}")
+                    continue
+                result_name = output_name(item.name, extension, target)
+                info = conversion_info()
+                if info.get("engine"):
+                    st.caption(f"Engine: {info['engine']}")
+                if info.get("warning"):
+                    st.warning(str(info["warning"]))
+                if extension == "zip":
+                    try:
+                        import zipfile
+                        with zipfile.ZipFile(BytesIO(result)) as archive:
+                            page_count = len(archive.infolist())
+                    except Exception:
+                        page_count = 0
+                    st.caption(f"{page_count} halaman, diunduh sebagai ZIP")
+                st.markdown(
+                    f'<div class="result-card"><strong>{escape_html(result_name)}</strong>'
+                    f'<p>{escape_html(item.name)} berhasil dikonversi.</p></div>',
+                    unsafe_allow_html=True,
+                )
+                st.download_button(
+                    f"Unduh {result_name}",
+                    data=result,
+                    file_name=result_name,
+                    mime=mime,
+                    key=f"{item_index}-{item.name}-{target}",
+                )
+
+
 def main() -> None:
     st.set_page_config(page_title="Convertly", page_icon="C", layout="wide")
     _style()
     st.markdown(_icon_sprite(), unsafe_allow_html=True)
+    if "selected_conversion" not in st.session_state:
+        st.session_state.selected_conversion = None
     with st.sidebar:
         st.markdown(
             f'<div class="brand"><div class="brand-mark">{_icon("convert")}</div><div class="brand-name">Convertly</div></div>',
@@ -285,7 +472,7 @@ def main() -> None:
             '<div class="brand-subtitle">Konversi file sederhana,<br>cepat, dan aman.</div>',
             unsafe_allow_html=True,
         )
-        page = st.radio("Menu", ["Home", "Semua konversi", "Tentang"], label_visibility="collapsed")
+        page = st.radio("Menu", ["Semua konversi", "Tentang"], label_visibility="collapsed")
         st.markdown(
             '<div class="privacy-card"><strong>Privasi terjaga</strong><br>'
             'File diproses di komputer ini dan tidak dikirim ke server.</div>',
@@ -301,116 +488,58 @@ def main() -> None:
 
     st.markdown(
         f'<div class="hero"><div class="welcome-line">{_icon("streak")} Ruang konversimu sudah siap</div>'
-        '<div class="eyebrow">Fast convert</div>'
-        '<h1>Konversi file jadi lebih mudah</h1>'
-        "<p>Ubah gambar, PDF, teks, dan dokumen ke format yang kamu perlukan.</p>"
-        f'<div class="hero-tip">{_icon("success")} Satu file masuk, satu hasil rapi keluar.</div></div>',
+        '<div class="eyebrow">CONVERTLY · KONVERSI LOKAL</div>'
+        '<h1>Semua konversi, lebih mudah ditemukan</h1>'
+        "<p>Pilih format asal dan tujuan dari kartu. Ikon dan label menunjukkan dengan jelas apa yang akan berubah.</p>"
+        f'<div class="hero-tip">{_icon("success")} File tetap diproses di perangkatmu.</div></div>',
         unsafe_allow_html=True,
     )
-    left, right = st.columns([1.45, .8], gap="medium")
-    with left:
-        with st.container(border=True):
-            st.markdown(
-                '<div class="section-title">Mulai konversi</div>'
-                '<div class="section-copy">Pilih pasangan format yang jelas, lalu tambahkan file yang sesuai.</div>',
-                unsafe_allow_html=True,
-            )
-            target = st.selectbox("Jenis konversi", list(CONVERSIONS), format_func=lambda key: CONVERSIONS[key])
-            if target == "REPLACE_BG_COLOR":
-                background_color = st.color_picker("Warna background baru", "#E8F1FF")
-            elif target == "REPLACE_BG_IMAGE":
-                st.caption("Upload foto utama terlebih dahulu, lalu foto yang akan menjadi background.")
-                background_color = None
-            else:
-                background_color = None
-            uploaded = st.file_uploader(
-                "Klik atau tarik file ke sini",
-                accept_multiple_files=True,
-                type=["png", "jpg", "jpeg", "webp", "pdf", "txt", "csv", "exe"],
-            )
-            st.markdown(
-                f'<div class="upload-hint"><span class="upload-icon">{_icon("upload")}</span>'
-                '<span>Maksimal 200 MB per file · Pemrosesan berlangsung di perangkatmu</span></div>',
-                unsafe_allow_html=True,
-            )
-    with right:
-        st.markdown(
-            f'<div class="promo"><span class="promo-tag">NEW FEATURE</span><h3>{_icon("tool")} AI Converter</h3>'
-            '<p>Ubah file kamu lebih cepat dengan workflow konversi yang praktis.</p>'
-            '<span class="promo-tag">Try now</span></div>'
-            '<div class="history-title"><h3>Format didukung</h3><span>8 format</span></div>'
-            '<div class="panel"><div class="format-list"><span class="format-chip">PNG</span><span class="format-chip">JPG</span>'
-            '<span class="format-chip">JPEG</span><span class="format-chip">WEBP</span>'
-            '<span class="format-chip">PDF</span><span class="format-chip">TXT</span><span class="format-chip">CSV</span>'
-            '<span class="format-chip">EXE</span></div>'
-            '<p class="section-copy">Pilih format asal dan tujuan secara langsung agar tidak salah.</p>'
-            '<div class="note"><strong>Catatan:</strong> Converter ini mendukung EXE buatan '
-            'Vaysoft PDF to EXE dan mengambil PDF aslinya tanpa menjalankan program.</div></div>',
-            unsafe_allow_html=True,
-        )
+    search_col, category_col = st.columns([1.5, 1], gap="medium")
+    with search_col:
+        search = st.text_input("Cari konversi", placeholder="Contoh: DOCX ke PDF")
+        st.caption("Tekan Enter untuk menerapkan pencarian.")
+    with category_col:
+        category = st.selectbox("Kategori", ["Semua kategori", *CONVERSION_CATEGORIES])
+    matching = []
+    for key, label in CONVERSIONS.items():
+        searchable_text = (
+            f"{label} {label.replace(' → ', ' ke ')} "
+            f"{CONVERSION_DETAILS[key][0]} {CONVERSION_DETAILS[key][1]}"
+        ).casefold()
+        if (category == "Semua kategori" or key in CONVERSION_CATEGORIES[category]) and search.strip().casefold() in searchable_text:
+            matching.append(key)
 
-    if not uploaded:
-        st.markdown(
-            '<div class="history-title"><h3>Recommended tools</h3><span>View all</span></div>',
-            unsafe_allow_html=True,
-        )
-        tool_a, tool_b = st.columns(2)
-        with tool_a:
-            st.markdown(
-                f'<div class="recommend">{_icon("file")} <strong>JPG to PDF</strong>'
-                '<p>Convert any JPG files to PDF format</p></div>',
-                unsafe_allow_html=True,
-            )
-        with tool_b:
-            st.markdown(
-                f'<div class="recommend">{_icon("file")} <strong>PDF to DOCX</strong>'
-                '<p>Extract PDF text into an editable document</p></div>',
-                unsafe_allow_html=True,
-            )
-        st.markdown(
-            f'<div class="return-card"><div class="icon-box">{_icon("level")}</div>'
-            '<div><strong>Besok mampir lagi, ya.</strong>'
-            '<span>Convertly akan tetap jadi tempat kecil yang rapi untuk file-filemu.</span></div></div>',
-            unsafe_allow_html=True,
-        )
-        return
+    target = st.session_state.selected_conversion
+
     st.markdown(
-        '<div class="history-title"><h3>Hasil konversi</h3>'
-        '<span>File siap diunduh</span></div>',
+        '<div class="catalog-heading"><div><h2>Pilih jenis konversi</h2>'
+        '<p>Setiap kartu menunjukkan format file asal → format hasil.</p></div></div>',
         unsafe_allow_html=True,
     )
-    for item_index, item in enumerate(uploaded):
-        try:
-            if target in {"REMOVE_BG", "REPLACE_BG_COLOR", "REPLACE_BG_IMAGE"}:
-                if target == "REPLACE_BG_IMAGE":
-                    if len(uploaded) != 2:
-                        raise ConversionError("Upload tepat 2 gambar: foto utama dan background baru.")
-                    result, extension, mime = edit_image(
-                        uploaded[0].getvalue(),
-                        target,
-                        uploaded[1].getvalue(),
-                    )
-                    if item_index != 0:
-                        continue
-                else:
-                    result, extension, mime = edit_image(
-                        item.getvalue(),
-                        target,
-                        background_color=background_color or "#E8F1FF",
-                    )
-            else:
-                result, extension, mime = convert(item.getvalue(), item.name, target)
-        except ConversionError as error:
-            st.error(f"{item.name}: {error}")
-            continue
-        st.success(f"{item.name} berhasil dikonversi")
-        st.download_button(
-            f"Download {output_name(item.name, extension)}",
-            data=result,
-            file_name=output_name(item.name, extension),
-            mime=mime,
-            key=f"{item.name}-{target}",
-        )
+    if not matching:
+        st.markdown('<div class="catalog-empty">Tidak ada konversi yang cocok. Coba kata kunci atau kategori lain.</div>',
+                    unsafe_allow_html=True)
+    if target in CONVERSIONS and target not in matching:
+        _render_conversion_form(target)
+    else:
+        for start in range(0, len(matching), 3):
+            row_keys = matching[start:start + 3]
+            columns = st.columns(3, gap="medium")
+            for column, key in zip(columns, row_keys):
+                _, description = CONVERSION_DETAILS[key]
+                with column:
+                    with st.container(border=True):
+                        st.markdown(
+                            f'<div class="tool-card">{_conversion_icon(key)}'
+                            f'<h3>{escape_html(CONVERSIONS[key])}</h3>'
+                            f'<p>{escape_html(description)}</p></div>',
+                            unsafe_allow_html=True,
+                        )
+                        if st.button("Pilih konversi", key=f"select-{key}", use_container_width=True):
+                            st.session_state.selected_conversion = key
+                            st.rerun()
+            if target in row_keys:
+                _render_conversion_form(target)
 
 
 if __name__ == "__main__":
